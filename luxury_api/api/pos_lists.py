@@ -53,18 +53,15 @@ def get_pos_day_list(
 	user: str | None = None,
 ):
 	"""Return the POS Opening and POS Closing Entries posted on one day (default: today)."""
-	date = date or today()
+	date = _clean(date) or today()
 	try:
 		datetime.strptime(date, "%Y-%m-%d")
 	except ValueError:
 		frappe.local.response.http_status_code = 400
 		return {"success": False, "message": "Invalid date format. Use YYYY-MM-DD."}
 
-	applied_filters = {
-		key: value
-		for key, value in {"pos_profile": pos_profile, "company": company, "user": user}.items()
-		if value
-	}
+	raw_filters = {"pos_profile": pos_profile, "company": company, "user": user}
+	applied_filters = {key: _clean(value) for key, value in raw_filters.items() if _clean(value)}
 	filters = _build_filters(date, applied_filters)
 
 	try:
@@ -84,6 +81,16 @@ def get_pos_day_list(
 		"openings": openings,
 		"closings": closings,
 	}
+
+
+def _clean(value):
+	"""Strip spaces and one pair of surrounding quotes, so pos_profile='Lux Pos Profile 2' works."""
+	if not value:
+		return None
+	value = value.strip()
+	if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+		value = value[1:-1].strip()
+	return value or None
 
 
 def _build_filters(date, applied_filters):
@@ -119,6 +126,7 @@ def _fetch_entries(doctype, fields, filters, child_doctype, child_fields, child_
 	child_map = _fetch_child_map(child_doctype, child_key, [e.name for e in entries], child_fields)
 
 	for entry in entries:
+		entry["doctype"] = doctype
 		for field in DATE_FIELDS:
 			if field in entry:
 				entry[field] = str(entry[field]) if entry[field] else None
