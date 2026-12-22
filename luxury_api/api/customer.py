@@ -56,7 +56,18 @@ def get_customers(search: str = None, page=1, page_size=20):
 
 
 @frappe.whitelist(methods=["POST"])
-def create_customer(customer_name: str = None, mobile_no: str = None, email_id: str = None):
+def create_customer(
+	customer_name: str = None,
+	mobile_no: str = None,
+	email_id: str = None,
+	address: str = None,
+	address_line2: str = None,
+	city: str = None,
+	state: str = None,
+	pincode: str = None,
+	country: str = None,
+	address_type: str = None,
+):
 	customer_name = (customer_name or "").strip()
 	mobile_no = (mobile_no or "").strip()
 	email_id = (email_id or "").strip() or None
@@ -64,6 +75,13 @@ def create_customer(customer_name: str = None, mobile_no: str = None, email_id: 
 	if not customer_name or not mobile_no:
 		frappe.local.response.http_status_code = 400
 		return {"success": False, "message": "Customer Name and Mobile Number are mandatory."}
+
+	address_data, address_error = _collect_address(
+		address, address_line2, city, state, pincode, country, address_type
+	)
+	if address_error:
+		frappe.local.response.http_status_code = 400
+		return {"success": False, "message": address_error}
 
 	existing_customer = _find_existing_customer(mobile_no)
 	if existing_customer:
@@ -77,6 +95,9 @@ def create_customer(customer_name: str = None, mobile_no: str = None, email_id: 
 	try:
 		customer = _create_customer(customer_name)
 		contact = _create_primary_contact(customer, mobile_no, email_id)
+		address_doc = (
+			_create_primary_address(customer, address_data, mobile_no, email_id) if address_data else None
+		)
 	except Exception:
 		frappe.db.rollback()
 		frappe.log_error(title="luxury_api.customer.create_customer")
@@ -97,7 +118,9 @@ def create_customer(customer_name: str = None, mobile_no: str = None, email_id: 
 			"mobile_no": contact.mobile_no,
 			"email_id": contact.email_id,
 		},
+		"address": _build_address_payload(address_doc),
 	}
+
 
 def _find_customers_by_contact(search):
 	contact_names = frappe.get_all(
@@ -195,3 +218,69 @@ def _create_primary_contact(customer, mobile_no, email_id):
 	customer.save()
 
 	return contact
+
+
+def _collect_address(address, address_line2, city, state, pincode, country, address_type):
+	values = {
+		"address_line1": (address or "").strip(),
+		"address_line2": (address_line2 or "").strip() or None,
+		"city": (city or "").strip(),
+		"state": (state or "").strip() or None,
+		"pincode": (pincode or "").strip() or None,
+		"country": (country or "").strip(),
+		"address_type": (address_type or "").strip(),
+	}
+	if not any(values.values()):
+		return None, None
+
+	if not values["address_line1"] or not values["city"]:
+		return None, "Address and City are mandatory when adding an address."
+
+	values["country"] = values["country"] or frappe.db.get_default("country")
+	if not values["country"]:
+		return None, "Country is mandatory for address."
+	if not frappe.db.exists("Country", values["country"]):
+		return None, f"Country '{values['country']}' does not exist."
+
+	values["address_type"] = values["address_type"] or "Billing"
+	allowed_types = frappe.get_meta("Address").get_field("address_type").options.split("\n")
+	if values["address_type"] not in allowed_types:
+		return None, f"Invalid address type. Allowed: {', '.join(allowed_types)}."
+
+	return values, None
+
+
+def _create_primary_address(customer, address_data, mobile_no, email_id):
+	address_doc = frappe.get_doc(
+		{
+			"doctype": "Address",
+			"address_title": customer.customer_name,
+			**address_data,
+			"phone": mobile_no,
+			"email_id": email_id,
+			"is_primary_address": 1,
+			"is_shipping_address": 1,
+			"links": [{"link_doctype": "Customer", "link_name": customer.name}],
+		}
+	)
+	address_doc.insert()
+
+	customer.customer_primary_address = address_doc.name
+	customer.save()
+
+	return address_doc
+
+
+def _build_address_payload(address_doc):
+	if not address_doc:
+		return None
+	return {
+		"name": address_doc.name,
+		"address": address_doc.address_line1,
+		"address_line2": address_doc.address_line2,
+		"city": address_doc.city,
+		"state": address_doc.state,
+		"pincode": address_doc.pincode,
+		"country": address_doc.country,
+		"address_type": address_doc.address_type,
+	}
